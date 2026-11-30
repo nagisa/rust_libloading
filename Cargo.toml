@@ -22,10 +22,10 @@ default = ["std"]
 std = []
 
 [target.'cfg(windows)'.dependencies.windows-link]
-version = "0.2"
+version = "0.101"
 
 [target.'cfg(windows)'.dev-dependencies.windows-sys]
-version = "0.61"
+version = "0.101"
 features = ["Win32_Foundation"]
 
 [target.'cfg(any(unix, target_os = "motor"))'.dependencies.cfg-if]
