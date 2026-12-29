@@ -71,7 +71,9 @@ where
             // ownership over the message?
             // TODO: should do locale-aware conversion here. OTOH Rust doesn’t seem to work well in
             // any system that uses non-utf8 locale, so I doubt there’s a problem here.
-            Some(error(CStr::from_ptr(dlerror_str)))
+            // The converter may query dlerror again, so own its argument first.
+            let message = alloc::ffi::CString::from(CStr::from_ptr(dlerror_str));
+            Some(error(&message))
             // Since we do a copy of the error string above, maybe we should call dlerror again to
             // let libdl know it may free its copy of the string now?
         }
