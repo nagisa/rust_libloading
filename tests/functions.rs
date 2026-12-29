@@ -478,3 +478,46 @@ fn library_open_already_loaded() {
         assert!(Library::open_already_loaded(LIBPATH).is_ok());
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn error_callback_can_query_dlerror_again() {
+    use libloading::os::unix::with_dlerror;
+    use std::ffi::CStr;
+
+    fn convert(message: &CStr) -> Vec<u8> {
+        let original = message.to_bytes().to_vec();
+        let nested: Result<(), Option<()>> = with_dlerror(|| None, |_| ());
+        assert_eq!(nested, Err(None));
+        // Keep an actual read here so memory checkers detect a dangling argument.
+        assert_eq!(std::hint::black_box(message.to_bytes()[0]), original[0]);
+        assert_eq!(message.to_bytes(), original);
+        original
+    }
+
+    for path in [
+        c"/libloading-test-missing-directory/error.so",
+        CStr::from_bytes_with_nul(b"/libloading-test-missing-directory/error-\xff.so\0").unwrap(),
+    ] {
+        use std::os::unix::ffi::OsStrExt;
+        let filename = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+        assert_eq!(
+            std::fs::symlink_metadata(filename).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let result: Result<(), Option<Vec<u8>>> = with_dlerror(
+            || {
+                // SAFETY: the NUL-terminated absolute path was checked absent.
+                let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+                assert!(handle.is_null());
+                None
+            },
+            convert,
+        );
+        let message = result.unwrap_err().unwrap();
+        assert!(!message.is_empty());
+        if path.to_bytes().contains(&0xff) {
+            assert!(message.contains(&0xff));
+        }
+    }
+}

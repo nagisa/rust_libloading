@@ -1,7 +1,9 @@
 pub use self::consts::*;
 use crate::as_filename::AsFilename;
 use crate::as_symbol_name::AsSymbolName;
+use crate::error::DlError;
 use crate::util::ensure_compatible_types;
+use alloc::ffi::CString;
 use core::ffi::CStr;
 use core::ptr::null;
 use core::{fmt, marker, mem, ptr};
@@ -35,6 +37,14 @@ pub fn with_dlerror<T, F, Error>(closure: F, error: fn(&CStr) -> Error) -> Resul
 where
     F: FnOnce() -> Option<T>,
 {
+    with_dlerror_owned(closure, |message| error(&message))
+}
+
+// Internal callers can move the message into DlError without copying it again.
+fn with_dlerror_owned<T, Error>(
+    closure: impl FnOnce() -> Option<T>,
+    error: impl FnOnce(CString) -> Error,
+) -> Result<T, Option<Error>> {
     // We used to guard all uses of dl* functions with our own mutex. This made them safe to use in
     // MT programs provided the only way a program used dl* was via this library. However, it also
     // had a number of downsides or cases where it failed to handle the problems. For instance,
@@ -66,14 +76,9 @@ where
             // non-libloading user of libdl; possibly in another thread.
             None
         } else {
-            // You can’t even rely on error string being static here; call to subsequent dlerror
-            // may invalidate or overwrite the error message. Why couldn’t they simply give up the
-            // ownership over the message?
-            // TODO: should do locale-aware conversion here. OTOH Rust doesn’t seem to work well in
-            // any system that uses non-utf8 locale, so I doubt there’s a problem here.
-            Some(error(CStr::from_ptr(dlerror_str)))
-            // Since we do a copy of the error string above, maybe we should call dlerror again to
-            // let libdl know it may free its copy of the string now?
+            // A subsequent dlerror call may invalidate the message, including one
+            // made by the error callback. Copy it before handing control to the callback.
+            Some(error(CString::from(CStr::from_ptr(dlerror_str))))
         }
     })
 }
@@ -188,7 +193,7 @@ impl Library {
         filename: *const core::ffi::c_char,
         flags: core::ffi::c_int,
     ) -> Result<Library, crate::Error> {
-        with_dlerror(
+        with_dlerror_owned(
             move || {
                 let result = dlopen(filename, flags);
 
@@ -200,7 +205,7 @@ impl Library {
                 }
             },
             |desc| crate::Error::DlOpen {
-                source: desc.into(),
+                source: DlError(desc),
             },
         )
         .map_err(|e| e.unwrap_or(crate::Error::DlOpenUnknown))
@@ -222,7 +227,7 @@ impl Library {
         // We try to leave as little space as possible for this to occur, but we can’t exactly
         // fully prevent it.
         symbol.symbol_name(|posix_symbol| {
-            let result = with_dlerror(
+            let result = with_dlerror_owned(
                 || {
                     dlerror();
                     let symbol = dlsym(self.handle, posix_symbol);
@@ -236,7 +241,7 @@ impl Library {
                     }
                 },
                 |desc| crate::Error::DlSym {
-                    source: desc.into(),
+                    source: DlError(desc),
                 },
             );
             match result {
@@ -361,7 +366,7 @@ impl Library {
     ///
     /// The underlying data structures may still get leaked if an error does occur.
     pub fn close(self) -> Result<(), crate::Error> {
-        let result = with_dlerror(
+        let result = with_dlerror_owned(
             || {
                 if unsafe { dlclose(self.handle) } == 0 {
                     Some(())
@@ -370,7 +375,7 @@ impl Library {
                 }
             },
             |desc| crate::Error::DlClose {
-                source: desc.into(),
+                source: DlError(desc),
             },
         )
         .map_err(|e| e.unwrap_or(crate::Error::DlCloseUnknown));
